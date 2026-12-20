@@ -60,8 +60,10 @@ function(_cef_validate_distribution root platform version channel archive_sha1 v
         )
     endforeach()
   elseif(platform MATCHES "^linux")
+    # Fork patch: our distribution is Release-only (built with
+    # --no-debug-build and make_distrib --minimal), so Debug/libcef.so is
+    # not a required path here.
     list(APPEND _required_paths
-      Debug/libcef.so
       Release/chrome-sandbox
       Release/libcef.so
       Release/libEGL.so
@@ -75,9 +77,10 @@ function(_cef_validate_distribution root platform version channel archive_sha1 v
       Resources/locales/en-US.pak
       )
   elseif(platform MATCHES "^windows")
+    # Fork patch: our distribution is Release-only (built with
+    # --no-debug-build and make_distrib --minimal), so the Debug paths
+    # are not required here.
     list(APPEND _required_paths
-      Debug/libcef.dll
-      Debug/libcef.lib
       Release/libcef.dll
       Release/libcef.lib
       Release/libEGL.dll
@@ -215,20 +218,19 @@ function(DownloadCEF platform version channel download_dir)
     message(FATAL_ERROR "CEF ${version} must use the beta channel, not '${channel}'.")
   endif()
 
+  # Fork patch: this fork builds only against our own codec-enabled CEF
+  # 151.2.3 archives, repackaged deterministically from the ivRooom/
+  # BoCEFwPC minimal distributions (see tools/ci/prepare_cef.py). The
+  # pins below are the SHA1s of those repackaged beta archives. Every
+  # other platform fails closed on purpose: silently falling back to
+  # the official codec-less archive would ship a browser without the
+  # codecs this fork exists for.
   if(platform STREQUAL "linux64")
-    set(_expected_sha1 "184100929d0c6a320736b4d56b55893ee8b599d1")
-  elseif(platform STREQUAL "linuxarm64")
-    set(_expected_sha1 "a560ff702e5e43045874365d57b3a755c059141f")
-  elseif(platform STREQUAL "macosx64")
-    set(_expected_sha1 "02c25d0d61c0d31b2b2beb7cf951ab907199efd1")
-  elseif(platform STREQUAL "macosarm64")
-    set(_expected_sha1 "ee13eb24e7d7fca2db6641370ccfb9c78c512f94")
+    set(_expected_sha1 "1b344bceb98b459eebef15391bd36b0aa1f5b15d")
   elseif(platform STREQUAL "windows64")
-    set(_expected_sha1 "ca4346d76a5ddb168f317923f60b1e19517da145")
-  elseif(platform STREQUAL "windowsarm64")
-    set(_expected_sha1 "57b0e72a8f6d28b6d4d2f9ac37b1d941049cdb8f")
+    set(_expected_sha1 "5fc4dd0c9e89ee6f05041b535a5b01bc13a3de46")
   else()
-    message(FATAL_ERROR "Unsupported CEF platform '${platform}'.")
+    message(FATAL_ERROR "This fork only provides codec-enabled CEF archives for linux64 and windows64, not '${platform}'.")
   endif()
 
   set(_cef_distribution "cef_binary_${version}_${platform}_${channel}")
@@ -290,7 +292,11 @@ function(DownloadCEF platform version channel download_dir)
   endif()
 
   if(NOT _archive_valid AND NOT _root_valid)
-    set(_cef_download_url "https://cef-builds.spotifycdn.com/${_cef_download_filename}")
+    # Fork patch: fetch our repackaged archive from this fork's own
+    # cef-distrib release instead of the official CDN. CI pre-seeds the
+    # archive with tools/ci/prepare_cef.py, in which case the SHA1
+    # check above short-circuits this download entirely.
+    set(_cef_download_url "https://github.com/ivRooom/jcef-rinku/releases/download/cef-distrib-151.2.3/${_cef_download_filename}")
     string(REPLACE "+" "%2B" _cef_download_url_escaped "${_cef_download_url}")
     file(REMOVE "${_cef_download_part_path}")
     message(STATUS "Downloading ${_cef_download_url_escaped}")

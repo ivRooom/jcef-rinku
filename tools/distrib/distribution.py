@@ -74,12 +74,18 @@ TARGETS = {
 }
 
 CEF_ARCHIVE_SHA1 = {
-    'linux_amd64': '184100929d0c6a320736b4d56b55893ee8b599d1',
-    'linux_arm64': 'a560ff702e5e43045874365d57b3a755c059141f',
-    'macos_amd64': '02c25d0d61c0d31b2b2beb7cf951ab907199efd1',
-    'macos_arm64': 'ee13eb24e7d7fca2db6641370ccfb9c78c512f94',
-    'windows_amd64': 'ca4346d76a5ddb168f317923f60b1e19517da145',
-    'windows_arm64': '57b0e72a8f6d28b6d4d2f9ac37b1d941049cdb8f',
+    # Fork patch: linux_amd64 and windows_amd64 pin our codec-enabled
+    # CEF 151.2.3 archives, matching cmake/DownloadCEF.cmake. The other
+    # targets are not built by this fork; their entries are zeroed so
+    # the provenance check can never pass for them (fail closed) instead
+    # of accepting the official codec-less archives. DownloadCEF.cmake
+    # already rejects those platforms before this table is consulted.
+    'linux_amd64': '1b344bceb98b459eebef15391bd36b0aa1f5b15d',
+    'linux_arm64': '0000000000000000000000000000000000000000',
+    'macos_amd64': '0000000000000000000000000000000000000000',
+    'macos_arm64': '0000000000000000000000000000000000000000',
+    'windows_amd64': '5fc4dd0c9e89ee6f05041b535a5b01bc13a3de46',
+    'windows_arm64': '0000000000000000000000000000000000000000',
 }
 
 JOGAMP_COMMON_JARS = ('gluegen-rt.jar', 'jogl-all.jar')

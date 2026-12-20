@@ -46,12 +46,6 @@ jobs:
             runner_architecture: x86_64
             java_architecture: x64
             python_architecture: x64
-          - runner: ubuntu-24.04-arm
-            target: linux_arm64
-            architecture: arm64
-            runner_architecture: aarch64
-            java_architecture: aarch64
-            python_architecture: arm64
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
@@ -61,6 +55,12 @@ jobs:
         with:
           python-version: '3.12.10'
           architecture: ${{ matrix.python_architecture }}
+      # Fork change: this fork only builds against our codec-enabled CEF
+      # (see cmake/DownloadCEF.cmake). Pre-seed the pinned archive into
+      # third_party/cef/ so the CMake configure step uses it instead of
+      # downloading. Other targets fail closed and are not in the matrix.
+      - name: Pre-seed codec-enabled CEF archive
+        run: python3 tools/ci/prepare_cef.py linux64
       - name: Set up JDK 17
         uses: actions/setup-java@be666c2fcd27ec809703dec50e508c2fdc7f6654 # v5.2.0
         with:
@@ -155,17 +155,6 @@ jobs:
             java_version: '17'
             java_architecture: x64
             python_architecture: x64
-          - runner: windows-11-arm
-            target: windows_arm64
-            architecture: arm64
-            runner_architecture: ARM64
-            msvc_architecture: arm64
-            # Microsoft OpenJDK 17.0.19 raises RPC_E_SERVER_DIED_DNE from HotSpot VM Exit on
-            # Windows ARM64 after AWT/CEF teardown, even after all AWT threads have terminated.
-            java_distribution: zulu
-            java_version: '17.0.20+8'
-            java_architecture: aarch64
-            python_architecture: arm64
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
@@ -175,6 +164,13 @@ jobs:
         with:
           python-version: '3.12.10'
           architecture: ${{ matrix.python_architecture }}
+      # Fork change: this fork only builds against our codec-enabled CEF
+      # (see cmake/DownloadCEF.cmake). Pre-seed the pinned archive into
+      # third_party/cef/ so the CMake configure step uses it instead of
+      # downloading. Other targets fail closed and are not in the matrix.
+      - name: Pre-seed codec-enabled CEF archive
+        shell: pwsh
+        run: python tools/ci/prepare_cef.py windows64
       - name: Set up JDK 17
         uses: actions/setup-java@be666c2fcd27ec809703dec50e508c2fdc7f6654 # v5.2.0
         with:
@@ -294,95 +290,7 @@ jobs:
           archive: false
           if-no-files-found: error
 
-  macos:
-    name: macOS ${{ matrix.architecture }}
-    timeout-minutes: 120
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - runner: macos-15-intel
-            target: macos_amd64
-            architecture: x86_64
-            runner_architecture: x86_64
-            java_architecture: x64
-            python_architecture: x64
-          - runner: macos-15
-            target: macos_arm64
-            architecture: arm64
-            runner_architecture: arm64
-            java_architecture: aarch64
-            python_architecture: arm64
-    runs-on: ${{ matrix.runner }}
-    steps:
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
-      - name: Set up Python 3.12.10
-        id: setup-python
-        uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
-        with:
-          python-version: '3.12.10'
-          architecture: ${{ matrix.python_architecture }}
-      - name: Set up JDK 17
-        uses: actions/setup-java@be666c2fcd27ec809703dec50e508c2fdc7f6654 # v5.2.0
-        with:
-          distribution: temurin
-          java-version: '17'
-          architecture: ${{ matrix.java_architecture }}
-      - name: Assert runner architecture
-        run: |
-          actual_architecture="$(uname -m)"
-          if [ "$actual_architecture" != '${{ matrix.runner_architecture }}' ]; then
-            echo "Expected ${{ matrix.runner_architecture }} runner, found $actual_architecture" >&2
-            exit 1
-          fi
-      - name: Install build dependencies
-        run: brew install ant ninja
-      - name: Verify toolchain and generated JNI headers
-        run: |
-          source tools/distrib/java17_check.sh
-          require_java17 java javac jar javadoc
-          java -version
-          javac -version
-          ant -version
-          python3 tools/make_jni_headers.py --verify
-      - name: Compile Java and JUnit tests
-        run: tools/compile.sh '${{ matrix.target }}'
-      - name: Configure and build native artifacts
-        env:
-          DEVELOPER_DIR: /Applications/Xcode_16.4.app/Contents/Developer
-          PYTHON_EXECUTABLE: ${{ steps.setup-python.outputs.python-path }}
-        run: |
-          cmake -S . -B jcef_build -G Ninja -DPROJECT_ARCH='${{ matrix.architecture }}' -DCMAKE_BUILD_TYPE=Release
-          cmake --build jcef_build --parallel 4
-      - name: Build and run native unit tests
-        run: |
-          cmake --build jcef_build --config Release --target mouse_wheel_platform_util_test permission_util_test --parallel 4
-          ctest --test-dir jcef_build --build-config Release --output-on-failure
-      - name: Run deterministic tooling tests
-        run: python3 -m unittest discover -s tools/distrib/tests -p 'test_*.py' -v
-      - name: Run native-independent JUnit suite without AppKit first-thread mode
-        timeout-minutes: 15
-        run: tools/run_tests.sh '${{ matrix.target }}' Release --headless --select-package tests.junittests --exclude-tag native-cef
-      - name: Run windowless/native JUnit suite
-        timeout-minutes: 15
-        run: tools/run_tests.sh '${{ matrix.target }}' Release --select-package tests.junittests --include-tag native-cef --exclude-tag windowed-cef
-      - name: Run windowed JUnit suite
-        timeout-minutes: 15
-        run: tools/run_tests.sh '${{ matrix.target }}' Release --select-package tests.junittests --include-tag windowed-cef --config=jcef.windowless_rendering_enabled=false
-      - name: Package validated distribution
-        run: |
-          tools/make_distrib.sh '${{ matrix.target }}'
-          cd binary_distrib
-          shasum -a 256 -c '${{ matrix.target }}.tar.gz.sha256'
-      - name: Publish tar.gz workflow artifact
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        with:
-          path: binary_distrib/${{ matrix.target }}.tar.gz
-          archive: false
-          if-no-files-found: error
-      - name: Publish SHA-256 workflow artifact
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        with:
-          path: binary_distrib/${{ matrix.target }}.tar.gz.sha256
-          archive: false
-          if-no-files-found: error
+
+  # Fork change: the macOS job is removed. This fork only builds
+  # linux_amd64 and windows_amd64 against the codec-enabled CEF;
+  # every other platform fails closed in cmake/DownloadCEF.cmake.

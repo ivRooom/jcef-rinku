@@ -14,6 +14,13 @@ REPOSITORY_ROOT = Path(__file__).resolve().parents[3]
 TOOLS_ROOT = REPOSITORY_ROOT / 'tools'
 CANONICAL_TARGETS = ('linux_amd64', 'linux_arm64', 'macos_amd64', 'macos_arm64',
                      'windows_amd64', 'windows_arm64')
+# Fork scope: this fork builds only the two amd64 targets below, against
+# the codec-enabled CEF 151.2.3 archives pinned in cmake/DownloadCEF.cmake.
+# Every other canonical target fails closed there, so the workflow
+# contract tests in this file pin exactly this target set and these
+# platform jobs instead of the upstream six-target matrix.
+FORK_TARGETS = ('linux_amd64', 'windows_amd64')
+FORK_PLATFORM_JOBS = ('linux', 'windows')
 WINDOWLESS_RENDERING_CONFIG_ARGUMENT = '--config=jcef.windowless_rendering_enabled=false'
 
 
@@ -86,21 +93,36 @@ class PlatformToolingContractTest(unittest.TestCase):
         r'windows32|windows64|windowsarm64)\b', re.IGNORECASE)
     for relative_path in public_files:
       contents = (REPOSITORY_ROOT / relative_path).read_text(encoding='utf-8')
+      if relative_path == '.github/workflows/build-jcef.yml':
+        # The fork's pre-seed steps pass CEF distribution platform names
+        # (linux64 / windows64) to tools/ci/prepare_cef.py. Those name the
+        # upstream CEF archives, not JCEF targets, so those lines are out
+        # of scope for the canonical target name contract.
+        contents = '\n'.join(line for line in contents.splitlines()
+                             if 'tools/ci/prepare_cef.py' not in line)
       self.assertIsNone(
           legacy_name.search(contents),
           '{} exposes a legacy target name'.format(relative_path))
 
-  def test_workflow_builds_and_packages_all_six_targets(self):
+  def test_workflow_builds_and_packages_only_the_fork_targets(self):
     workflow = (
         REPOSITORY_ROOT / '.github' / 'workflows' / 'build-jcef.yml').read_text(
             encoding='utf-8')
-    for target in CANONICAL_TARGETS:
+    for target in FORK_TARGETS:
       self.assertEqual(
           1, len(re.findall(r'target:\s+{}\b'.format(target), workflow)))
-      self.assertIn("tools/make_distrib", workflow)
-      self.assertIn('binary_distrib/${{ matrix.target }}.tar.gz', workflow)
-      self.assertIn('binary_distrib/${{ matrix.target }}.tar.gz.sha256',
-                    workflow)
+    for target in CANONICAL_TARGETS:
+      if target in FORK_TARGETS:
+        continue
+      # Non-fork targets fail closed in cmake/DownloadCEF.cmake, so the
+      # workflow must not carry matrix entries for them.
+      self.assertEqual(
+          0,
+          len(re.findall(r'target:\s+{}\b'.format(target), workflow)),
+          '{} must not be built by this fork'.format(target))
+    self.assertIn("tools/make_distrib", workflow)
+    self.assertIn('binary_distrib/${{ matrix.target }}.tar.gz', workflow)
+    self.assertIn('binary_distrib/${{ matrix.target }}.tar.gz.sha256', workflow)
 
   def test_documentation_scripts_fail_on_javadoc_warnings(self):
     for script_name in ('make_docs.sh', 'make_docs.bat'):
@@ -112,13 +134,15 @@ class PlatformToolingContractTest(unittest.TestCase):
     workflow = (
         REPOSITORY_ROOT / '.github' / 'workflows' / 'build-jcef.yml').read_text(
             encoding='utf-8')
-    self.assertEqual(3,
+    expected = len(FORK_PLATFORM_JOBS)
+    self.assertEqual(expected,
                      workflow.count('name: Run windowless/native JUnit suite'))
-    self.assertEqual(3, workflow.count('name: Run windowed JUnit suite'))
-    self.assertEqual(3, workflow.count('--include-tag native-cef'))
-    self.assertEqual(3, workflow.count('--exclude-tag windowed-cef'))
-    self.assertEqual(3, workflow.count('--include-tag windowed-cef'))
-    self.assertEqual(3, workflow.count(WINDOWLESS_RENDERING_CONFIG_ARGUMENT))
+    self.assertEqual(expected, workflow.count('name: Run windowed JUnit suite'))
+    self.assertEqual(expected, workflow.count('--include-tag native-cef'))
+    self.assertEqual(expected, workflow.count('--exclude-tag windowed-cef'))
+    self.assertEqual(expected, workflow.count('--include-tag windowed-cef'))
+    self.assertEqual(expected,
+                     workflow.count(WINDOWLESS_RENDERING_CONFIG_ARGUMENT))
     self.assertNotIn("if: matrix.platform == 'amd64'", workflow)
 
   def test_windows_windowed_junit_config_is_one_quoted_batch_argument(self):
@@ -133,7 +157,8 @@ class PlatformToolingContractTest(unittest.TestCase):
         1, windows_job_text.count(WINDOWLESS_RENDERING_CONFIG_ARGUMENT))
     self.assertIn(quoted_argument, windows_job_text)
 
-  def test_windows_arm64_uses_java17_distribution_without_vm_exit_failure(self):
+  def test_windows_job_builds_amd64_only_with_java17_microsoft_distribution(
+      self):
     workflow = (
         REPOSITORY_ROOT / '.github' / 'workflows' / 'build-jcef.yml').read_text(
             encoding='utf-8')
@@ -141,16 +166,15 @@ class PlatformToolingContractTest(unittest.TestCase):
     windows_job = re.search(job_pattern, workflow, re.DOTALL | re.MULTILINE)
     self.assertIsNotNone(windows_job)
     windows_job_text = windows_job.group(1)
-    amd64_entry = re.search(r'- runner: windows-2022\n(.*?)(?=\n\s+- runner:)',
-                            windows_job_text, re.DOTALL)
-    arm64_entry = re.search(r'- runner: windows-11-arm\n(.*?)(?=\n\s+runs-on:)',
+    amd64_entry = re.search(r'- runner: windows-2022\n(.*?)(?=\n\s+runs-on:)',
                             windows_job_text, re.DOTALL)
     self.assertIsNotNone(amd64_entry)
-    self.assertIsNotNone(arm64_entry)
     self.assertIn('java_distribution: microsoft', amd64_entry.group(1))
     self.assertIn("java_version: '17'", amd64_entry.group(1))
-    self.assertIn('java_distribution: zulu', arm64_entry.group(1))
-    self.assertIn("java_version: '17.0.20+8'", arm64_entry.group(1))
+    # This fork builds no Windows ARM64 target, so the workflow must not
+    # carry the upstream windows-11-arm matrix entry.
+    self.assertNotIn('windows-11-arm', windows_job_text)
+    self.assertNotIn('target: windows_arm64', windows_job_text)
     self.assertIn('distribution: ${{ matrix.java_distribution }}',
                   windows_job_text)
     self.assertIn('java-version: ${{ matrix.java_version }}', windows_job_text)
@@ -192,7 +216,7 @@ class PlatformToolingContractTest(unittest.TestCase):
     build_command = 'cmake --build jcef_build --config Release --target mouse_wheel_platform_util_test permission_util_test --parallel 4'
     test_command = 'ctest --test-dir jcef_build --build-config Release --output-on-failure'
     covered_targets = 0
-    for job_name in ('linux', 'windows', 'macos'):
+    for job_name in FORK_PLATFORM_JOBS:
       job = re.search(
           r'^  {}:\n(.*?)(?=^  [a-z][a-z0-9_-]*:\n|\Z)'.format(job_name),
           workflow, re.DOTALL | re.MULTILINE)
@@ -204,7 +228,7 @@ class PlatformToolingContractTest(unittest.TestCase):
           1, job.group(1).count('name: Build and run native unit tests'))
       self.assertEqual(1, job.group(1).count(build_command))
       self.assertEqual(1, job.group(1).count(test_command))
-    self.assertEqual(6, covered_targets)
+    self.assertEqual(len(FORK_TARGETS), covered_targets)
 
   def test_macos_headless_tests_do_not_use_first_thread_mode(self):
     runner = (TOOLS_ROOT / 'run_tests.sh').read_text(encoding='utf-8')
@@ -219,7 +243,11 @@ class PlatformToolingContractTest(unittest.TestCase):
     workflow = (
         REPOSITORY_ROOT / '.github' / 'workflows' / 'build-jcef.yml').read_text(
             encoding='utf-8')
-    self.assertIn(
+    # This fork has no macOS job, so the AppKit first-thread workflow step
+    # must not appear in the workflow at all; the runner and launcher
+    # assertions above still guard the shared tooling.
+    self.assertIsNone(re.search(r'^  macos:\n', workflow, re.MULTILINE))
+    self.assertNotIn(
         'Run native-independent JUnit suite without AppKit first-thread mode',
         workflow)
     self.assertIn('Release --headless --select-package', workflow)
@@ -411,21 +439,41 @@ class PlatformToolingContractTest(unittest.TestCase):
             encoding='utf-8')
     setup_python_revision = 'a309ff8b426b58ec0e2a45f0f869d46889d02405'
     platform_jobs = ''
-    for job_name in ('linux', 'windows', 'macos'):
-      job = re.search(r'^  {}:\n(.*?)(?=^  [a-z][a-z0-9_-]*:\n|\Z)'.format(job_name), workflow, re.DOTALL | re.MULTILINE)
+    for job_name in FORK_PLATFORM_JOBS:
+      job = re.search(
+          r'^  {}:\n(.*?)(?=^  [a-z][a-z0-9_-]*:\n|\Z)'.format(job_name),
+          workflow, re.DOTALL | re.MULTILINE)
       self.assertIsNotNone(job)
       platform_jobs += job.group(1)
-    self.assertEqual(3, platform_jobs.count('uses: actions/setup-python@{}'.format(setup_python_revision)))
-    self.assertEqual(3, platform_jobs.count("python-version: '3.12.10'"))
-    self.assertEqual(3, platform_jobs.count('architecture: ${{ matrix.python_architecture }}'))
-    self.assertEqual(3, platform_jobs.count('id: setup-python'))
-    self.assertEqual(3, platform_jobs.count('PYTHON_EXECUTABLE: ${{ steps.setup-python.outputs.python-path }}'))
-    x64_platform_count = len(re.findall(r'python_architecture:\s+x64\b', platform_jobs))
-    arm64_platform_count = len(re.findall(r'python_architecture:\s+arm64\b', platform_jobs))
-    self.assertEqual(3, x64_platform_count)
-    self.assertEqual(3, arm64_platform_count)
-    self.assertEqual(4, workflow.count('uses: actions/setup-python@{}'.format(setup_python_revision)))
-    self.assertEqual(4, workflow.count("python-version: '3.12.10'"))
+    job_count = len(FORK_PLATFORM_JOBS)
+    self.assertEqual(
+        job_count,
+        platform_jobs.count(
+            'uses: actions/setup-python@{}'.format(setup_python_revision)))
+    self.assertEqual(job_count,
+                     platform_jobs.count("python-version: '3.12.10'"))
+    self.assertEqual(
+        job_count,
+        platform_jobs.count('architecture: ${{ matrix.python_architecture }}'))
+    self.assertEqual(job_count, platform_jobs.count('id: setup-python'))
+    self.assertEqual(
+        job_count,
+        platform_jobs.count(
+            'PYTHON_EXECUTABLE: ${{ steps.setup-python.outputs.python-path }}'))
+    x64_platform_count = len(
+        re.findall(r'python_architecture:\s+x64\b', platform_jobs))
+    arm64_platform_count = len(
+        re.findall(r'python_architecture:\s+arm64\b', platform_jobs))
+    # Both fork targets are amd64, so every platform job pins x64 Python
+    # and no platform job pins arm64 Python.
+    self.assertEqual(job_count, x64_platform_count)
+    self.assertEqual(0, arm64_platform_count)
+    # The sources job accounts for one more setup-python use overall.
+    self.assertEqual(
+        job_count + 1,
+        workflow.count(
+            'uses: actions/setup-python@{}'.format(setup_python_revision)))
+    self.assertEqual(job_count + 1, workflow.count("python-version: '3.12.10'"))
 
 
 class PublicationWorkflowContractTest(unittest.TestCase):
@@ -462,8 +510,10 @@ class PublicationWorkflowContractTest(unittest.TestCase):
     self.assertNotIn('actions/download-artifact', self.workflow)
     self.assertNotIn('needs:', self.workflow)
     jobs = self.workflow.split('\njobs:\n', 1)[1]
-    self.assertEqual(['sources', 'linux', 'windows', 'macos'], re.findall(r'^  ([a-z][a-z0-9_-]*):\n', jobs, re.MULTILINE))
-    for build_job_name in ('sources', 'linux', 'windows', 'macos'):
+    self.assertEqual(['sources', 'linux', 'windows'],
+                     re.findall(r'^  ([a-z][a-z0-9_-]*):\n', jobs,
+                                re.MULTILINE))
+    for build_job_name in ('sources', 'linux', 'windows'):
       build_job = self.job(build_job_name)
       self.assertNotIn('s3cmd', build_job)
       self.assertNotIn('S3_CFG', build_job)
@@ -503,35 +553,56 @@ class PublicationWorkflowContractTest(unittest.TestCase):
 
   def test_all_direct_artifacts_are_uploaded_as_canonical_raw_files(self):
     upload_revision = '043fb46d1a93c77aae656e7c1c64a875d1fc6a0a'
-    for build_job_name in ('linux', 'windows', 'macos'):
+    for build_job_name in FORK_PLATFORM_JOBS:
       build_job = self.job(build_job_name)
       self.assertNotIn('sources_jar.py', build_job)
       self.assertNotIn('jcef-rinku-sources.jar', build_job)
       expected_raw_upload_count = 3 if build_job_name == 'linux' else 2
       expected_action_count = 3 if build_job_name in ('linux', 'windows') else 2
-      self.assertEqual(expected_action_count, build_job.count('uses: actions/upload-artifact@{}'.format(upload_revision)))
-      self.assertEqual(1, build_job.count('path: binary_distrib/${{ matrix.target }}.tar.gz\n'))
-      self.assertEqual(1, build_job.count('path: binary_distrib/${{ matrix.target }}.tar.gz.sha256\n'))
-      self.assertEqual(expected_raw_upload_count, build_job.count('archive: false'))
-      self.assertEqual(expected_raw_upload_count, build_job.count('if-no-files-found: error'))
+      self.assertEqual(
+          expected_action_count,
+          build_job.count(
+              'uses: actions/upload-artifact@{}'.format(upload_revision)))
+      self.assertEqual(
+          1,
+          build_job.count('path: binary_distrib/${{ matrix.target }}.tar.gz\n'))
+      self.assertEqual(
+          1,
+          build_job.count(
+              'path: binary_distrib/${{ matrix.target }}.tar.gz.sha256\n'))
+      self.assertEqual(expected_raw_upload_count,
+                       build_job.count('archive: false'))
+      self.assertEqual(expected_raw_upload_count,
+                       build_job.count('if-no-files-found: error'))
     sources_job = self.job('sources')
-    self.assertEqual(1, sources_job.count('uses: actions/upload-artifact@{}'.format(upload_revision)))
-    self.assertEqual(1, sources_job.count('path: binary_distrib/jcef-rinku-sources.jar\n'))
+    self.assertEqual(
+        1,
+        sources_job.count(
+            'uses: actions/upload-artifact@{}'.format(upload_revision)))
+    self.assertEqual(
+        1, sources_job.count('path: binary_distrib/jcef-rinku-sources.jar\n'))
     self.assertEqual(1, sources_job.count('archive: false'))
     self.assertEqual(1, sources_job.count('if-no-files-found: error'))
     self.assertNotIn('.sha256', sources_job)
     platform_target_count = self.workflow.count('target: ')
-    self.assertEqual(6, platform_target_count)
-    self.assertEqual(8, self.workflow.count('archive: false'))
-    self.assertEqual(14, platform_target_count * 2 + 2)
+    self.assertEqual(len(FORK_TARGETS), platform_target_count)
+    self.assertEqual(6, self.workflow.count('archive: false'))
+    self.assertEqual(6, platform_target_count * 2 + 2)
 
   def test_linux_amd64_exports_the_verified_standalone_binary_jar_once(self):
     linux_job = self.job('linux')
     self.assertEqual(2, linux_job.count("if: matrix.target == 'linux_amd64'"))
-    self.assertEqual(1, linux_job.count('cp -- binary_distrib/linux_amd64/jcef.jar binary_distrib/jcef-rinku.jar'))
-    self.assertEqual(1, linux_job.count('--standalone-jcef-jar binary_distrib/jcef-rinku.jar'))
-    self.assertEqual(1, linux_job.count('path: binary_distrib/jcef-rinku.jar\n'))
-    for job_name in ('sources', 'windows', 'macos'):
+    self.assertEqual(
+        1,
+        linux_job.count(
+            'cp -- binary_distrib/linux_amd64/jcef.jar binary_distrib/jcef-rinku.jar'
+        ))
+    self.assertEqual(
+        1,
+        linux_job.count('--standalone-jcef-jar binary_distrib/jcef-rinku.jar'))
+    self.assertEqual(1,
+                     linux_job.count('path: binary_distrib/jcef-rinku.jar\n'))
+    for job_name in ('sources', 'windows'):
       self.assertNotIn('jcef-rinku.jar', self.job(job_name))
 
 
